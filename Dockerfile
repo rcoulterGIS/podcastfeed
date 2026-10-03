@@ -12,7 +12,7 @@ COPY app.py .
 RUN mkdir -p /data
 
 # Expose port
-EXPOSE 8080
+EXPOSE 8090
 
 # Run application
 CMD ["python", "app.py"]
