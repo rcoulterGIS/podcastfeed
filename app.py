@@ -179,9 +179,11 @@ def fetch_feed(url):
         duration = find_text(item, ["itunes:duration", "duration"])
         guid = find_text(item, ["guid"]) or audio_url
 
-        # Clean description (remove HTML tags for preview)
+        # Clean description: block tags become line breaks, the rest are stripped
         if ep_description:
-            ep_description = html.unescape(re.sub(r'<[^>]+>', '', ep_description))[:500]
+            ep_description = re.sub(r'<(br|/p|/div|/li)\b[^>]*>', '\n', ep_description, flags=re.I)
+            ep_description = html.unescape(re.sub(r'<[^>]+>', '', ep_description))
+            ep_description = re.sub(r'\s*\n\s*', '\n', ep_description).strip()
 
         episodes.append({
             "guid": guid,
@@ -312,6 +314,12 @@ def refresh_feed(feed_id):
               ep["audio_url"], ep["pub_date"], ep["duration"]))
         if cursor.rowcount > 0:
             new_count += 1
+        else:
+            # Existing episode: backfill description (older rows were cut to 500 chars)
+            conn.execute(
+                "UPDATE episodes SET description = ? WHERE feed_id = ? AND audio_url = ?",
+                (ep["description"], feed_id, ep["audio_url"])
+            )
 
     conn.commit()
     conn.close()
@@ -650,6 +658,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             overflow: hidden;
         }
 
+        .episode-item.expanded .episode-description { display: block; white-space: pre-line; }
+
         .episode-progress {
             width: 100px;
             height: 4px;
@@ -975,6 +985,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         let currentFeed = null;
         let currentEpisode = null;
         let episodes = [];
+        const expanded = new Set(); // episode ids with full description shown
 
         const audio = document.getElementById("audio");
         const player = document.getElementById("player");
@@ -1118,7 +1129,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
             const list = document.getElementById("episodeList");
             list.innerHTML = episodes.map(ep => `
-                <div class="episode-item ${currentEpisode?.id === ep.id ? 'playing' : ''} ${ep.played ? 'played' : ''}" data-id="${ep.id}">
+                <div class="episode-item ${currentEpisode?.id === ep.id ? 'playing' : ''} ${ep.played ? 'played' : ''} ${expanded.has(ep.id) ? 'expanded' : ''}" data-id="${ep.id}">
                     <button class="episode-play-btn">${currentEpisode?.id === ep.id && !audio.paused ? '⏸' : '▶'}</button>
                     <div class="episode-info">
                         <div class="episode-title">
@@ -1143,6 +1154,12 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 el.addEventListener("click", () => {
                     const ep = episodes.find(e => e.id === parseInt(el.dataset.id));
                     if (ep) playEpisode(ep);
+                });
+                el.addEventListener("contextmenu", (e) => {
+                    e.preventDefault();
+                    const id = parseInt(el.dataset.id);
+                    if (!expanded.delete(id)) expanded.add(id);
+                    el.classList.toggle("expanded", expanded.has(id));
                 });
             });
         }
