@@ -118,8 +118,6 @@ def fetch_feed(url):
             content = response.read()
     except URLError as e:
         raise Exception(f"Failed to fetch feed: {e}")
-
-    # Parse XML
     try:
         root = ET.fromstring(content)
     except ET.ParseError as e:
@@ -521,6 +519,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             flex: 1;
             display: flex;
             flex-direction: column;
+            min-width: 0; /* shrink to the viewport instead of growing to fit long text */
             min-height: 100vh;
             padding-bottom: 100px;
         }
@@ -611,7 +610,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
         .episode-play-btn:hover { transform: scale(1.1); }
 
-        .episode-info { flex: 1; min-width: 0; }
+        .episode-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
         .episode-title {
             font-size: 15px;
@@ -619,6 +618,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             margin-bottom: 4px;
             display: flex;
             align-items: center;
+            flex-wrap: wrap;
             gap: 8px;
         }
 
@@ -635,7 +635,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             font-size: 13px;
             color: var(--text-muted);
             display: flex;
-            gap: 12px;
+            flex-wrap: wrap;
+            gap: 4px 12px;
         }
 
         .episode-description {
@@ -833,11 +834,76 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         }
 
         /* Responsive */
+        .back-btn { display: none; }
+
         @media (max-width: 768px) {
-            .sidebar { width: 100%; height: auto; position: relative; }
-            .main-content { margin-left: 0; }
-            .player { left: 0; flex-wrap: wrap; padding: 10px 15px; }
+            /* Two screens: podcast list, or the open podcast's episodes */
+            body { display: block; padding-bottom: 130px; }
+            body.feed-open .sidebar { display: none; }
+            body:not(.feed-open) #feedContent { display: none !important; }
+
+            .sidebar { width: 100%; height: auto; position: static; border-right: none; }
+            .feed-list { overflow: visible; }
+            .feed-actions { display: none; } /* removing is done from the podcast's screen, which confirms */
+            .main-content { margin-left: 0; min-height: 0; padding-bottom: 0; }
+
+            /* 16px stops iOS zooming the page when the input is focused */
+            .add-feed-form input { font-size: 16px; padding: 12px; }
+            .add-feed-form button { font-size: 15px; padding: 12px; }
+
+            .back-btn {
+                display: block;
+                background: none;
+                border: none;
+                color: var(--text-secondary);
+                font-size: 15px;
+                min-height: 44px;
+                margin: -10px 0 4px;
+                cursor: pointer;
+            }
+            .content-header { padding: 16px; }
+            .content-header h2 { font-size: 22px; overflow-wrap: anywhere; }
+            .content-header p {
+                display: -webkit-box;
+                -webkit-line-clamp: 3;
+                -webkit-box-orient: vertical;
+                overflow: hidden;
+            }
+            .content-actions button { flex: 1; min-height: 44px; font-size: 15px; }
+
+            .episode-list { padding: 12px; }
+            .episode-item { align-items: flex-start; gap: 12px; padding: 12px; }
+            .episode-play-btn { width: 44px; height: 44px; }
+
+            .player { left: 0; flex-wrap: wrap; gap: 4px 12px; padding: 10px 16px; }
+            .player-podcast { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .player-controls { gap: 4px; }
+            .player-controls button { min-width: 44px; min-height: 44px; }
             .player-progress { order: 3; width: 100%; flex: auto; }
+            .player-volume { display: none; } /* phones use their hardware buttons; iOS ignores audio.volume */
+
+            /* Finger-sized seek bar: tall hit area, thin visible track */
+            .player-progress input[type="range"] { height: 32px; background: transparent; min-width: 0; }
+            .player-progress input[type="range"]::-webkit-slider-runnable-track {
+                height: 4px;
+                background: var(--border);
+                border-radius: 2px;
+            }
+            .player-progress input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
+            .player-progress input[type="range"]::-moz-range-track {
+                height: 4px;
+                background: var(--border);
+                border-radius: 2px;
+            }
+            .player-progress input[type="range"]::-moz-range-thumb {
+                width: 20px;
+                height: 20px;
+                border: none;
+                background: var(--accent);
+                border-radius: 50%;
+            }
+
+            .toast { left: 16px; right: 16px; bottom: 140px; text-align: center; }
         }
     </style>
 </head>
@@ -861,6 +927,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
         <div id="feedContent" style="display: none;">
             <div class="content-header" id="contentHeader">
+                <button class="back-btn" id="backBtn">‹ Podcasts</button>
                 <h2 id="feedTitle">Podcast Title</h2>
                 <p id="feedDescription"></p>
                 <div class="content-actions">
@@ -993,6 +1060,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                     await api(`/feeds/${id}`, { method: "DELETE" });
                     if (currentFeed?.id === id) {
                         currentFeed = null;
+                        closeFeedScreen();
                         document.getElementById("feedContent").style.display = "none";
                         document.getElementById("welcomeState").style.display = "block";
                     }
@@ -1002,6 +1070,23 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             });
         }
 
+        // Mobile screens. Each open feed is a history entry, so the phone's back
+        // gesture returns to the list instead of leaving the page and stopping audio.
+        function openFeedScreen() {
+            if (!document.body.classList.contains("feed-open")) {
+                document.body.classList.add("feed-open");
+                history.pushState(null, "");
+            }
+            window.scrollTo(0, 0);
+        }
+
+        function closeFeedScreen() {
+            if (document.body.classList.contains("feed-open")) history.back();
+        }
+
+        window.addEventListener("popstate", () => document.body.classList.remove("feed-open"));
+        document.getElementById("backBtn").addEventListener("click", closeFeedScreen);
+
         // Select feed
         async function selectFeed(id) {
             const feed = feeds.find(f => f.id === id);
@@ -1009,6 +1094,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
             currentFeed = feed;
             renderFeeds();
+            openFeedScreen();
 
             document.getElementById("welcomeState").style.display = "none";
             document.getElementById("feedContent").style.display = "none";
@@ -1215,6 +1301,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             if (!currentFeed || !confirm("Remove this podcast?")) return;
             await api(`/feeds/${currentFeed.id}`, { method: "DELETE" });
             currentFeed = null;
+            closeFeedScreen();
             document.getElementById("feedContent").style.display = "none";
             document.getElementById("welcomeState").style.display = "block";
             await loadFeeds();
@@ -1238,4 +1325,4 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
 if __name__ == "__main__":
     init_db()
-    app.run(host="0.0.0.0", port=8080)
+    app.run(host="0.0.0.0", port=8090)
