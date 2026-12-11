@@ -374,7 +374,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0f0f1a">
     <title>Podcast Player</title>
     <style>
         :root {
@@ -691,6 +692,9 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
         .player.visible { display: flex; }
 
+        .player-art { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }
+        .player-close { display: none; }
+
         .player-info { flex: 1; min-width: 0; }
 
         .player-title {
@@ -885,7 +889,12 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             .episode-item { align-items: flex-start; gap: 12px; padding: 12px; }
             .episode-play-btn { width: 44px; height: 44px; }
 
-            .player { left: 0; flex-wrap: wrap; gap: 4px 12px; padding: 10px 16px; }
+            .player {
+                left: 0;
+                flex-wrap: wrap;
+                gap: 4px 12px;
+                padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+            }
             .player-podcast { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
             .player-controls { gap: 4px; }
             .player-controls button { min-width: 44px; min-height: 44px; }
@@ -914,6 +923,53 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             }
 
             .toast { left: 16px; right: 16px; bottom: 140px; text-align: center; }
+
+            /* Now-playing screen: tap the mini player to open it */
+            .player.expanded {
+                top: 0;
+                z-index: 100;
+                flex-direction: column;
+                flex-wrap: nowrap;
+                justify-content: center;
+                gap: 24px;
+                padding: calc(56px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+                background: var(--bg-primary);
+                border-top: none;
+                text-align: center;
+            }
+            .player.expanded .player-close {
+                display: block;
+                position: absolute;
+                top: env(safe-area-inset-top);
+                left: 8px;
+                min-width: 44px;
+                min-height: 44px;
+                padding: 0 8px;
+                background: none;
+                border: none;
+                color: var(--text-secondary);
+                font-size: 15px;
+            }
+            .player.expanded .player-art {
+                width: min(80vw, 42vh);
+                height: min(80vw, 42vh);
+                border-radius: 14px;
+                box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+            }
+            .player.expanded .player-info { flex: none; width: 100%; }
+            .player.expanded .player-title {
+                font-size: 20px;
+                font-weight: 600;
+                white-space: normal;
+                display: -webkit-box;
+                -webkit-line-clamp: 3;
+                -webkit-box-orient: vertical;
+            }
+            .player.expanded .player-podcast { font-size: 15px; margin-top: 6px; color: var(--text-secondary); }
+            .player.expanded .player-progress { flex: none; }
+            .player.expanded .player-controls { order: 4; gap: 28px; }
+            .player.expanded .player-controls button { font-size: 30px; min-width: 60px; min-height: 60px; }
+            .player.expanded .player-controls .play-pause { width: 76px; height: 76px; }
         }
     </style>
 </head>
@@ -955,7 +1011,9 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
     </main>
 
     <div class="player" id="player">
-        <div class="player-info">
+        <button class="player-close" id="playerClose">‹ Close</button>
+        <img class="player-art" id="playerArt" alt="" hidden>
+        <div class="player-info" id="playerInfo">
             <div class="player-title" id="playerTitle">-</div>
             <div class="player-podcast" id="playerPodcast">-</div>
         </div>
@@ -984,6 +1042,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         let feeds = [];
         let currentFeed = null;
         let currentEpisode = null;
+        let playingFeed = null; // feed of currentEpisode; currentFeed changes as you browse
         let episodes = [];
         const expanded = new Set(); // episode ids with full description shown
 
@@ -996,6 +1055,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         const durationEl = document.getElementById("duration");
         const playerTitle = document.getElementById("playerTitle");
         const playerPodcast = document.getElementById("playerPodcast");
+        const playerArt = document.getElementById("playerArt");
 
         // Toast notifications
         function showToast(message, isError = false) {
@@ -1086,7 +1146,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         function openFeedScreen() {
             if (!document.body.classList.contains("feed-open")) {
                 document.body.classList.add("feed-open");
-                history.pushState(null, "");
+                history.pushState({ feed: true }, "");
             }
             window.scrollTo(0, 0);
         }
@@ -1095,7 +1155,20 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             if (document.body.classList.contains("feed-open")) history.back();
         }
 
-        window.addEventListener("popstate", () => document.body.classList.remove("feed-open"));
+        // The now-playing screen is a history entry too, so back closes it.
+        function expandPlayer() {
+            if (player.classList.contains("expanded") || !matchMedia("(max-width: 768px)").matches) return;
+            player.classList.add("expanded");
+            history.pushState({ feed: document.body.classList.contains("feed-open"), player: true }, "");
+        }
+
+        window.addEventListener("popstate", (e) => {
+            document.body.classList.toggle("feed-open", !!e.state?.feed);
+            player.classList.toggle("expanded", !!e.state?.player);
+        });
+        document.getElementById("playerInfo").addEventListener("click", expandPlayer);
+        playerArt.addEventListener("click", expandPlayer);
+        document.getElementById("playerClose").addEventListener("click", () => history.back());
         document.getElementById("backBtn").addEventListener("click", closeFeedScreen);
 
         // Select feed
@@ -1175,13 +1248,24 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             }
 
             currentEpisode = episode;
-            audio.src = episode.audio_url;
-            audio.currentTime = episode.position || 0;
+            playingFeed = currentFeed;
+            audio.src = episode.audio_url; // resume position is applied on loadedmetadata
             audio.play();
 
             playerTitle.textContent = episode.title;
-            playerPodcast.textContent = currentFeed.title;
+            playerPodcast.textContent = playingFeed.title;
+            playerArt.hidden = !playingFeed.image_url;
+            if (playingFeed.image_url) playerArt.src = playingFeed.image_url;
             player.classList.add("visible");
+
+            // Lock screen / control centre
+            if ("mediaSession" in navigator) {
+                navigator.mediaSession.metadata = new MediaMetadata({
+                    title: episode.title,
+                    artist: playingFeed.title,
+                    artwork: playingFeed.image_url ? [{ src: playingFeed.image_url }] : []
+                });
+            }
 
             renderFeedContent();
         }
@@ -1206,8 +1290,22 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         });
 
         audio.addEventListener("loadedmetadata", () => {
+            // iOS ignores currentTime set before metadata has loaded
+            if (currentEpisode?.position) audio.currentTime = currentEpisode.position;
             durationEl.textContent = formatTime(audio.duration);
+            updatePositionState();
         });
+        audio.addEventListener("seeked", updatePositionState);
+
+        // Gives the lock screen its scrubber
+        function updatePositionState() {
+            if (!("mediaSession" in navigator) || !isFinite(audio.duration)) return;
+            navigator.mediaSession.setPositionState({
+                duration: audio.duration,
+                playbackRate: audio.playbackRate,
+                position: Math.min(audio.currentTime, audio.duration)
+            });
+        }
 
         audio.addEventListener("ended", () => {
             if (currentEpisode) {
@@ -1232,7 +1330,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         });
 
         async function saveProgress() {
-            if (!currentEpisode) return;
+            // No metadata yet means currentTime is 0, not the real position: don't overwrite it
+            if (!currentEpisode || audio.readyState < 1) return;
             currentEpisode.position = audio.currentTime;
             await api(`/episodes/${currentEpisode.id}/progress`, {
                 method: "PUT",
@@ -1246,13 +1345,22 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             else audio.pause();
         });
 
-        document.getElementById("skipBack").addEventListener("click", () => {
-            audio.currentTime = Math.max(0, audio.currentTime - 15);
-        });
+        function skip(seconds) {
+            audio.currentTime = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + seconds));
+        }
 
-        document.getElementById("skipForward").addEventListener("click", () => {
-            audio.currentTime = Math.min(audio.duration, audio.currentTime + 30);
-        });
+        document.getElementById("skipBack").addEventListener("click", () => skip(-15));
+        document.getElementById("skipForward").addEventListener("click", () => skip(30));
+
+        // Lock screen buttons. Seek handlers make iOS show skip buttons instead of prev/next track.
+        if ("mediaSession" in navigator) {
+            const ms = navigator.mediaSession;
+            ms.setActionHandler("play", () => audio.play());
+            ms.setActionHandler("pause", () => audio.pause());
+            ms.setActionHandler("seekbackward", () => skip(-15));
+            ms.setActionHandler("seekforward", () => skip(30));
+            ms.setActionHandler("seekto", (d) => { audio.currentTime = d.seekTime; });
+        }
 
         progressBar.addEventListener("input", () => {
             if (audio.duration) {
