@@ -1,0 +1,50 @@
+"""Sign-in gate check. Run: docker run --rm -v "$PWD":/src -w /src podcastfeed python test_auth.py"""
+import os
+
+os.environ.update(OIDC_ISSUER="https://idp.invalid/application/o/x", OIDC_CLIENT_ID="x",
+                  OIDC_CLIENT_SECRET="x", SECRET_KEY="x", PUBLIC_URL="http://localhost:8090")
+
+import app as podcast  # noqa: E402
+
+podcast.oidc_config = lambda: {
+    "authorization_endpoint": "https://idp.invalid/authorize",
+    "token_endpoint": "https://idp.invalid/token",
+    "userinfo_endpoint": "https://idp.invalid/userinfo",
+}
+client = podcast.app.test_client()
+
+# Signed out: pages go to /login, API calls get 401, /login goes to the provider.
+assert client.get("/").headers["Location"] == "/login"
+assert client.get("/api/feeds").status_code == 401
+assert client.post("/api/feeds", json={"url": "x"}).status_code == 401
+location = client.get("/login").headers["Location"]
+assert location.startswith("https://idp.invalid/authorize?") and "redirect_uri=http%3A%2F%2Flocalhost%3A8090%2Fcallback" in location
+
+# A callback with the wrong state, or none, is refused before any token request.
+assert client.get("/callback?code=abc&state=wrong").status_code == 400
+assert client.get("/callback?code=abc").status_code == 400
+
+# Signed in: the page is served.
+with client.session_transaction() as s:
+    s["user"] = {"sub": "1", "username": "sassy", "name": "Sassy Test", "groups": ["sandbox"]}
+assert client.get("/").status_code == 200
+
+# Signing out clears the session.
+client.get("/logout")
+assert client.get("/").headers["Location"] == "/login"
+
+# Secrets from Infisical land in the environment; a variable that is already set wins.
+import io  # noqa: E402
+import json  # noqa: E402
+
+replies = iter([{"accessToken": "t"}, {"secrets": [{"secretKey": "FROM_INFISICAL", "secretValue": "v"},
+                                                   {"secretKey": "SECRET_KEY", "secretValue": "other"}]}])
+asked = []
+podcast.urlopen = lambda req, timeout: asked.append(req.full_url) or io.BytesIO(json.dumps(next(replies)).encode())
+os.environ.update(INFISICAL_CLIENT_ID="id", INFISICAL_CLIENT_SECRET="s", INFISICAL_PROJECT_ID="p",
+                  INFISICAL_URL="https://infisical.invalid")
+podcast.load_infisical_secrets()
+assert os.environ["FROM_INFISICAL"] == "v" and os.environ["SECRET_KEY"] == "x"
+assert asked[0] == "https://infisical.invalid/api/v1/auth/universal-auth/login"
+assert asked[1] == "https://infisical.invalid/api/v3/secrets/raw?workspaceId=p&environment=prod&secretPath=%2F"
+print("ok")

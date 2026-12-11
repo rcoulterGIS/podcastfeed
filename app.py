@@ -3,18 +3,154 @@
 
 import sqlite3
 import json
+import os
+import secrets
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlencode
 from urllib.request import urlopen, Request
 from urllib.error import URLError
 import re
 import html
 
-from flask import Flask, request, jsonify, Response
+from flask import Flask, request, jsonify, Response, session, redirect
 
 app = Flask(__name__)
 DB_PATH = Path("/data/podcasts.db") if Path("/data").exists() else Path("podcasts.db")
+
+
+# --- Settings from Infisical --------------------------------------------------
+def load_infisical_secrets():
+    """Copy this app's secrets from Infisical into the environment at startup.
+
+    Off unless INFISICAL_CLIENT_ID is set. A variable already in the environment wins.
+    """
+    if not os.environ.get("INFISICAL_CLIENT_ID"):
+        return
+    base = os.environ.get("INFISICAL_URL", "https://infisical.bushwickgeospatial.com").rstrip("/")
+    try:
+        login = Request(
+            f"{base}/api/v1/auth/universal-auth/login",
+            data=json.dumps({
+                "clientId": os.environ["INFISICAL_CLIENT_ID"],
+                "clientSecret": os.environ["INFISICAL_CLIENT_SECRET"],
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(login, timeout=10) as r:
+            token = json.load(r)["accessToken"]
+        query = urlencode({
+            "workspaceId": os.environ["INFISICAL_PROJECT_ID"],
+            "environment": os.environ.get("INFISICAL_ENV", "prod"),
+            "secretPath": "/",
+        })
+        listing = Request(f"{base}/api/v3/secrets/raw?{query}", headers={"Authorization": f"Bearer {token}"})
+        with urlopen(listing, timeout=10) as r:
+            secrets_found = json.load(r)["secrets"]
+    except (URLError, KeyError, ValueError) as e:
+        # Name the kind of failure only: the exception text could hold a credential.
+        raise SystemExit(f"Could not read secrets from Infisical at {base}: {type(e).__name__}")
+    for s in secrets_found:
+        os.environ.setdefault(s["secretKey"], s["secretValue"])
+
+
+load_infisical_secrets()
+
+# --- Sign-in through Authentik (OpenID Connect) -------------------------------
+# Off unless OIDC_ISSUER is set, so the app still runs alone on a developer machine.
+OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "").rstrip("/")
+OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "")
+OIDC_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET", "")
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "http://localhost:8090").rstrip("/")
+
+if OIDC_ISSUER and not (OIDC_CLIENT_ID and OIDC_CLIENT_SECRET and os.environ.get("SECRET_KEY")):
+    raise SystemExit("OIDC_ISSUER is set: OIDC_CLIENT_ID, OIDC_CLIENT_SECRET and SECRET_KEY are required too.")
+
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=PUBLIC_URL.startswith("https://"),
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+)
+
+
+@lru_cache(maxsize=1)
+def oidc_config():
+    """The provider's endpoints, read once from its discovery document."""
+    with urlopen(f"{OIDC_ISSUER}/.well-known/openid-configuration", timeout=10) as r:
+        return json.load(r)
+
+
+@app.before_request
+def require_login():
+    """Every page and API call needs a signed-in session."""
+    if not OIDC_ISSUER or "user" in session or request.endpoint in ("login", "callback", "logout"):
+        return None
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Signed out"}), 401
+    return redirect("/login")
+
+
+@app.route("/login")
+def login():
+    if not OIDC_ISSUER:
+        return redirect("/")
+    session["oidc_state"] = secrets.token_urlsafe(32)
+    return redirect(oidc_config()["authorization_endpoint"] + "?" + urlencode({
+        "client_id": OIDC_CLIENT_ID,
+        "response_type": "code",
+        "scope": "openid profile email",
+        "redirect_uri": f"{PUBLIC_URL}/callback",
+        "state": session["oidc_state"],
+    }))
+
+
+@app.route("/callback")
+def callback():
+    state = session.pop("oidc_state", None)
+    code = request.args.get("code")
+    if not OIDC_ISSUER or not state or not code or not secrets.compare_digest(state, request.args.get("state", "")):
+        return 'Sign-in failed. <a href="/login">Try again</a>', 400
+    # ponytail: the user's identity is read from the userinfo endpoint over TLS, so the
+    # ID token's signature is never checked. Verify it (authlib) if this app ever
+    # accepts tokens handed to it by a browser or another service.
+    try:
+        token_request = Request(oidc_config()["token_endpoint"], data=urlencode({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": f"{PUBLIC_URL}/callback",
+            "client_id": OIDC_CLIENT_ID,
+            "client_secret": OIDC_CLIENT_SECRET,
+        }).encode())
+        with urlopen(token_request, timeout=10) as r:
+            access_token = json.load(r)["access_token"]
+        userinfo_request = Request(oidc_config()["userinfo_endpoint"],
+                                   headers={"Authorization": f"Bearer {access_token}"})
+        with urlopen(userinfo_request, timeout=10) as r:
+            info = json.load(r)
+        user = {
+            "sub": info["sub"],
+            "username": info.get("preferred_username", ""),
+            "name": info.get("name", ""),
+            "groups": info.get("groups", []),
+        }
+    except (URLError, KeyError, ValueError):
+        return 'Sign-in failed. <a href="/login">Try again</a>', 502
+    session.permanent = True
+    session["user"] = user
+    return redirect("/")
+
+
+@app.route("/logout")
+def logout():
+    """End this app's session and Authentik's, so another user can sign in."""
+    session.clear()
+    if not OIDC_ISSUER:
+        return redirect("/")
+    return redirect(oidc_config().get("end_session_endpoint", "/"))
 
 
 def get_db():
@@ -977,6 +1113,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
     <aside class="sidebar">
         <div class="sidebar-header">
             <h1>Podcasts</h1>
+            <a href="/logout" style="font-size: 12px; color: inherit; opacity: 0.6;">Sign out</a>
         </div>
         <div class="add-feed-form">
             <input type="text" id="feedUrl" placeholder="Paste RSS feed URL...">
@@ -1082,6 +1219,10 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 ...options,
                 body: options.body ? JSON.stringify(options.body) : undefined
             });
+            if (res.status === 401) {
+                location.href = "/login";
+                throw new Error("Signed out");
+            }
             if (!res.ok && res.status !== 204) {
                 const data = await res.json().catch(() => ({}));
                 throw new Error(data.error || "Request failed");

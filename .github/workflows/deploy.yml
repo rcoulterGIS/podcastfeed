@@ -15,6 +15,8 @@ jobs:
 
       - run: python -m py_compile app.py
 
+      - run: pip install --quiet flask && python test_auth.py
+
       - name: Deploy over SSH
         env:
           HOST: ${{ secrets.VPS_HOST }}
@@ -26,10 +28,16 @@ jobs:
           echo "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           tar cz Dockerfile app.py | ssh -i ~/.ssh/id "deploy@$HOST" '
             set -e
+            # The Infisical machine identity, put on the server once by hand (see README).
+            # The app reads everything else from Infisical when it starts.
+            test -s podcastfeed.env || { echo "podcastfeed.env is missing on the server" >&2; exit 1; }
             mkdir -p podcastfeed && tar xz -C podcastfeed
             docker build -t podcastfeed podcastfeed
+            # Stop here, with the old container still running, if the new one cannot
+            # read its secrets from Infisical or reach Authentik.
+            docker run --rm --env-file podcastfeed.env podcastfeed python -c "import app; assert app.OIDC_ISSUER, \"OIDC_ISSUER is not in Infisical\"; app.oidc_config()"
             docker rm -f podcastfeed 2>/dev/null || true
-            docker run -d --name podcastfeed --restart unless-stopped \
+            docker run -d --name podcastfeed --restart unless-stopped --env-file podcastfeed.env \
               -p 127.0.0.1:8090:8090 -v podcastfeed-data:/data podcastfeed
             docker image prune -f
           '
