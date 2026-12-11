@@ -126,7 +126,8 @@ def callback():
             "client_secret": OIDC_CLIENT_SECRET,
         }).encode())
         with urlopen(token_request, timeout=10) as r:
-            access_token = json.load(r)["access_token"]
+            token = json.load(r)
+        access_token = token["access_token"]
         userinfo_request = Request(oidc_config()["userinfo_endpoint"],
                                    headers={"Authorization": f"Bearer {access_token}"})
         with urlopen(userinfo_request, timeout=10) as r:
@@ -141,16 +142,29 @@ def callback():
         return 'Sign-in failed. <a href="/login">Try again</a>', 502
     session.permanent = True
     session["user"] = user
+    # Kept only to prove to the provider, at sign-out, which session is ending.
+    session["id_token"] = token.get("id_token", "")
     return redirect("/")
 
 
 @app.route("/logout")
 def logout():
-    """End this app's session and Authentik's, so another user can sign in."""
+    """End this app's session and the provider's, then come back here.
+
+    Coming back lands on the provider's sign-in form with this app as the
+    destination, so the next person to sign in goes straight to the player.
+    """
+    id_token = session.get("id_token")
     session.clear()
-    if not OIDC_ISSUER:
+    end_session = oidc_config().get("end_session_endpoint") if OIDC_ISSUER else None
+    if not end_session:
         return redirect("/")
-    return redirect(oidc_config().get("end_session_endpoint", "/"))
+    if not id_token:  # a session from before id tokens were kept: the provider picks where to go
+        return redirect(end_session)
+    return redirect(end_session + "?" + urlencode({
+        "id_token_hint": id_token,
+        "post_logout_redirect_uri": f"{PUBLIC_URL}/",
+    }))
 
 
 def get_db():

@@ -10,6 +10,7 @@ podcast.oidc_config = lambda: {
     "authorization_endpoint": "https://idp.invalid/authorize",
     "token_endpoint": "https://idp.invalid/token",
     "userinfo_endpoint": "https://idp.invalid/userinfo",
+    "end_session_endpoint": "https://idp.invalid/end-session/",
 }
 client = podcast.app.test_client()
 
@@ -27,10 +28,12 @@ assert client.get("/callback?code=abc").status_code == 400
 # Signed in: the page is served.
 with client.session_transaction() as s:
     s["user"] = {"sub": "1", "username": "sassy", "name": "Sassy Test", "groups": ["sandbox"]}
+    s["id_token"] = "tok"
 assert client.get("/").status_code == 200
 
-# Signing out clears the session.
-client.get("/logout")
+# Signing out clears the session and asks the provider to end its own, then return here.
+assert client.get("/logout").headers["Location"] == (
+    "https://idp.invalid/end-session/?id_token_hint=tok&post_logout_redirect_uri=http%3A%2F%2Flocalhost%3A8090%2F")
 assert client.get("/").headers["Location"] == "/login"
 
 # Secrets from Infisical land in the environment; a variable that is already set wins.

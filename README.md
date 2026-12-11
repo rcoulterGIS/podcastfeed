@@ -21,7 +21,7 @@ With `OIDC_ISSUER` set, every page and API call needs a session from an OpenID C
 | `SECRET_KEY` | A long random string that signs the session cookie (`openssl rand -hex 32`) |
 | `PUBLIC_URL` | The URL people open, with no trailing slash: `https://podcast.bushwickgeospatial.com` |
 
-- **Sessions last 30 days.** `/logout` ends the app's session and the provider's, so another user can sign in.
+- **Sessions last 30 days.** `/logout` ends the app's session and the provider's, then returns to the app, which shows the provider's sign-in form with the player as the destination. `<PUBLIC_URL>/` must be registered at the provider as a logout redirect URI.
 - **Everyone who signs in sees the same feeds and progress.** The signed-in user's name and groups are in the session, but nothing is stored per user yet.
 - **The Authentik side** (provider and application) is defined in `blueprints/podcastfeed.yaml` in the `bushwick-dns` repo.
 
