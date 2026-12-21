@@ -51,3 +51,23 @@ assert os.environ["FROM_INFISICAL"] == "v" and os.environ["SECRET_KEY"] == "x"
 assert asked[0] == "https://infisical.invalid/api/v1/auth/universal-auth/login"
 assert asked[1] == "https://infisical.invalid/api/v3/secrets/raw?workspaceId=p&environment=prod&secretPath=%2F"
 print("ok")
+
+# Feeds list most recently played first; never-played feeds follow, newest first.
+import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+podcast.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
+podcast.init_db()
+podcast.init_db()  # the column migration is safe to repeat
+db = podcast.get_db()
+for n, added in (("a", "2026-01-01"), ("b", "2026-01-02"), ("c", "2026-01-03")):
+    db.execute("INSERT INTO feeds (url, title, added_at) VALUES (?, ?, ?)", (n, n, added))
+db.execute("INSERT INTO episodes (feed_id, title, audio_url) VALUES (1, 'e', 'u')")
+db.commit()
+db.close()
+with client.session_transaction() as s:
+    s["user"] = {"sub": "1", "username": "sassy", "name": "Sassy Test", "groups": ["sandbox"]}
+assert [f["title"] for f in client.get("/api/feeds").get_json()] == ["c", "b", "a"]
+assert client.put("/api/episodes/1/progress", json={"position": 5}).status_code == 204
+assert [f["title"] for f in client.get("/api/feeds").get_json()] == ["a", "c", "b"]
+print("ok")

@@ -204,6 +204,8 @@ def init_db():
 
         CREATE INDEX IF NOT EXISTS idx_episodes_feed ON episodes(feed_id);
     """)
+    if "last_played_at" not in [c["name"] for c in conn.execute("PRAGMA table_info(feeds)")]:
+        conn.execute("ALTER TABLE feeds ADD COLUMN last_played_at TIMESTAMP")
     conn.commit()
     conn.close()
 
@@ -363,7 +365,8 @@ def list_feeds():
     """List all feeds."""
     conn = get_db()
     feeds = conn.execute(
-        "SELECT id, url, title, description, image_url FROM feeds ORDER BY added_at DESC"
+        "SELECT id, url, title, description, image_url FROM feeds"
+        " ORDER BY last_played_at DESC, added_at DESC"  # never played (NULL) sorts last
     ).fetchall()
     conn.close()
     return jsonify([dict(f) for f in feeds])
@@ -501,6 +504,11 @@ def update_progress(episode_id):
     conn.execute(
         "UPDATE episodes SET position = ?, played = ? WHERE id = ?",
         (position, played, episode_id)
+    )
+    conn.execute(
+        "UPDATE feeds SET last_played_at = CURRENT_TIMESTAMP"
+        " WHERE id = (SELECT feed_id FROM episodes WHERE id = ?)",
+        (episode_id,)
     )
     conn.commit()
     conn.close()
@@ -1404,6 +1412,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
             currentEpisode = episode;
             playingFeed = currentFeed;
+            feeds = [playingFeed, ...feeds.filter(f => f.id !== playingFeed.id)];
+            renderFeeds();
             audio.src = episode.audio_url; // resume position is applied on loadedmetadata
             audio.play();
 
