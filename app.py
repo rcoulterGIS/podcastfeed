@@ -1734,6 +1734,30 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 grad.addColorStop(1, "#c00");
                 bars(w, h, 0.85, () => grad);
             },
+            function lexus(w, h, hue, t) {
+                // An L in an oval, with echoes that spread further out the louder the sound is
+                let loud = 0;
+                for (let i = 0; i < BARS / 2; i++) loud += levels[i] / (BARS / 2);
+                g.fillStyle = "#000";
+                g.fillRect(0, 0, w, h);
+                const size = Math.min(w, h) * (0.1 + loud * 0.1), ECHOES = 6;
+                for (let k = ECHOES; k >= 0; k--) {
+                    const age = k && (t / 2000 + k / ECHOES) % 1; // k = 0 is the emblem itself
+                    const scale = size * (1 + age * loud * 12);
+                    g.save();
+                    g.translate(w / 2, h / 2);
+                    g.scale(scale, scale);
+                    g.lineWidth = k ? 0.05 : 0.1;
+                    g.strokeStyle = `hsla(${hue}, 25%, ${60 + loud * 40}%, ${1 - age})`;
+                    g.beginPath();
+                    g.ellipse(0, 0, 1, 0.68, 0, 0, 2 * Math.PI);
+                    g.moveTo(0.05, -0.64);
+                    g.lineTo(-0.42, 0.3);
+                    g.lineTo(0.88, 0.3);
+                    g.stroke();
+                    g.restore();
+                }
+            },
         ];
 
         // Move on by step visuals, and say which one is showing
