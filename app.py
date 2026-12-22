@@ -934,7 +934,22 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             transition: opacity 0.4s;
         }
         body.viz-open.viz-awake .player { opacity: 1; pointer-events: auto; }
-        body.viz-open.viz-awake #viz { cursor: default; }
+        body.viz-open.viz-awake #viz { cursor: pointer; }
+        #vizName {
+            display: none;
+            position: fixed;
+            top: 16px;
+            left: 20px;
+            z-index: 51;
+            font-size: 13px;
+            color: var(--text-secondary);
+            text-shadow: 0 0 4px #000;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.4s;
+        }
+        body.viz-open #vizName { display: block; }
+        body.viz-open.viz-awake #vizName { opacity: 1; }
 
         .player-controls .play-pause {
             width: 44px;
@@ -1240,10 +1255,11 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             <span>🔊</span>
             <input type="range" id="volumeBar" min="0" max="100" value="100">
         </div>
-        <button class="viz-btn" id="vizBtn" title="Visualizer (click it to change the visual, F for full screen, Esc to close)">🌈</button>
+        <button class="viz-btn" id="vizBtn" title="Visualizer">🌈</button>
     </div>
 
     <canvas id="viz"></canvas>
+    <div id="vizName"></div>
 
     <div class="toast" id="toast"></div>
 
@@ -1629,7 +1645,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                     if (wasPlaying) audio.play();
                 }
                 sizeViz();
-                wakeViz();
+                showVisual(0);
                 requestAnimationFrame(drawViz);
             } else if (document.fullscreenElement) {
                 document.exitFullscreen();
@@ -1639,7 +1655,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         // Each visual draws one frame from wave (the signal), freq (its spectrum),
         // and levels/peaks (the spectrum as BARS log-spaced bars up to ~15 kHz, 0 to 1).
         const levels = new Float32Array(BARS);
-        let visual = Number(localStorage.vizVisual) || 0;
+        let visual = Number(localStorage.vizVisual) || 0; // showVisual keeps it in range
 
         // Redraw the last frame slightly zoomed and turned, then dim it
         function trails(w, h, zoom, turn, fade) {
@@ -1720,6 +1736,16 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             },
         ];
 
+        // Move on by step visuals, and say which one is showing
+        function showVisual(step) {
+            visual = (visual + step + VISUALS.length) % VISUALS.length;
+            localStorage.vizVisual = visual;
+            const name = VISUALS[visual].name.replace(/[A-Z]/g, " $&").toLowerCase();
+            document.getElementById("vizName").textContent =
+                `${visual + 1}/${VISUALS.length} · ${name} · click the picture or press → for the next · F full screen · Esc close`;
+            wakeViz();
+        }
+
         function drawViz(t) {
             if (!document.body.classList.contains("viz-open")) return;
             requestAnimationFrame(drawViz);
@@ -1735,19 +1761,18 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             }
             g.strokeStyle = `hsl(${hue}, 100%, 60%)`;
             g.lineWidth = Math.max(2, h / 300);
-            VISUALS[visual % VISUALS.length](w, h, hue, t);
+            VISUALS[visual](w, h, hue, t);
         }
 
         document.getElementById("vizBtn").addEventListener("click", toggleViz);
-        viz.addEventListener("click", () => {
-            visual = (visual + 1) % VISUALS.length;
-            localStorage.vizVisual = visual;
-        });
+        viz.addEventListener("click", () => showVisual(1));
         window.addEventListener("mousemove", () => { if (document.body.classList.contains("viz-open")) wakeViz(); });
         window.addEventListener("resize", () => { if (document.body.classList.contains("viz-open")) sizeViz(); });
         window.addEventListener("keydown", (e) => {
             if (!document.body.classList.contains("viz-open")) return;
             if (e.key === "Escape") toggleViz();
+            if (e.key === "ArrowRight") showVisual(1);
+            if (e.key === "ArrowLeft") showVisual(-1);
             if (e.key === "f") {
                 if (document.fullscreenElement) document.exitFullscreen();
                 else document.documentElement.requestFullscreen();
