@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen, Request
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 import re
 import html
 
@@ -528,6 +528,40 @@ def mark_played(episode_id):
     return "", 204
 
 
+@app.route("/api/episodes/<int:episode_id>/audio")
+def episode_audio(episode_id):
+    """Relay an episode's audio from this origin, for the visualizer.
+
+    Web Audio plays silence for audio from another site unless that site
+    allows it, and most podcast hosts don't.
+    """
+    conn = get_db()
+    row = conn.execute("SELECT audio_url FROM episodes WHERE id = ?", (episode_id,)).fetchone()
+    conn.close()
+    # urlopen also opens file: URLs, and the URL came from a feed
+    if row is None or not row["audio_url"].lower().startswith(("http://", "https://")):
+        return jsonify({"error": "No such episode"}), 404
+
+    headers = {"User-Agent": "PodcastPlayer/1.0"}
+    if "Range" in request.headers:  # seeking
+        headers["Range"] = request.headers["Range"]
+    try:
+        upstream = urlopen(Request(row["audio_url"], headers=headers), timeout=30)
+    except HTTPError as e:
+        return "", e.code
+    except URLError:
+        return "", 502
+
+    def body():
+        with upstream:
+            while chunk := upstream.read(64 * 1024):
+                yield chunk
+
+    passed = ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges")
+    return Response(body(), status=upstream.status,
+                    headers={h: upstream.headers[h] for h in passed if upstream.headers[h]})
+
+
 HTML_TEMPLATE = '''<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -874,7 +908,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             gap: 15px;
         }
 
-        .player-controls button {
+        .player-controls button, .viz-btn {
             background: none;
             border: none;
             color: var(--text-primary);
@@ -885,7 +919,22 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             transition: background 0.2s;
         }
 
-        .player-controls button:hover { background: var(--bg-tertiary); }
+        .player-controls button:hover, .viz-btn:hover { background: var(--bg-tertiary); }
+
+        /* Visualizer: fills the window; the player bar floats over it and hides when the mouse rests */
+        #viz { display: none; position: fixed; inset: 0; width: 100%; height: 100%; z-index: 50; background: #000; cursor: none; }
+        body.viz-open #viz { display: block; }
+        body.viz-open .player {
+            left: 0;
+            z-index: 51;
+            background: rgba(15, 15, 26, 0.75);
+            border-top: none;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.4s;
+        }
+        body.viz-open.viz-awake .player { opacity: 1; pointer-events: auto; }
+        body.viz-open.viz-awake #viz { cursor: default; }
 
         .player-controls .play-pause {
             width: 44px;
@@ -1057,6 +1106,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             .player-controls { gap: 4px; }
             .player-controls button { min-width: 44px; min-height: 44px; }
             .player-progress { order: 3; width: 100%; flex: auto; }
+            .viz-btn { display: none; } /* Web Audio stops iOS playing in the background */
             .player-volume { display: none; } /* phones use their hardware buttons; iOS ignores audio.volume */
 
             /* Finger-sized seek bar: tall hit area, thin visible track */
@@ -1190,7 +1240,10 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             <span>🔊</span>
             <input type="range" id="volumeBar" min="0" max="100" value="100">
         </div>
+        <button class="viz-btn" id="vizBtn" title="Visualizer (Esc to close, double-click for full screen)">🌈</button>
     </div>
+
+    <canvas id="viz"></canvas>
 
     <div class="toast" id="toast"></div>
 
@@ -1414,7 +1467,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             playingFeed = currentFeed;
             feeds = [playingFeed, ...feeds.filter(f => f.id !== playingFeed.id)];
             renderFeeds();
-            audio.src = episode.audio_url; // resume position is applied on loadedmetadata
+            audio.src = audioSrc(episode); // resume position is applied on loadedmetadata
             audio.play();
 
             playerTitle.textContent = episode.title;
@@ -1535,6 +1588,103 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
         volumeBar.addEventListener("input", () => {
             audio.volume = volumeBar.value / 100;
+        });
+
+        // Visualizer (desktop). Web Audio only hears audio from this origin, so the
+        // first open moves playback onto the server's relay until the page is reloaded.
+        const viz = document.getElementById("viz");
+        const g = viz.getContext("2d");
+        const BARS = 48;
+        const peaks = new Float32Array(BARS);
+        let analyser = null, wave, freq, idleTimer;
+
+        function audioSrc(episode) {
+            return analyser ? `${API}/episodes/${episode.id}/audio` : episode.audio_url;
+        }
+
+        function wakeViz() {
+            document.body.classList.add("viz-awake");
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => document.body.classList.remove("viz-awake"), 3000);
+        }
+
+        function sizeViz() {
+            viz.width = innerWidth * devicePixelRatio;
+            viz.height = innerHeight * devicePixelRatio;
+        }
+
+        function toggleViz() {
+            if (document.body.classList.toggle("viz-open")) {
+                if (!analyser) {
+                    const ctx = new AudioContext();
+                    analyser = ctx.createAnalyser();
+                    analyser.fftSize = 4096;
+                    ctx.createMediaElementSource(audio).connect(analyser).connect(ctx.destination);
+                    wave = new Uint8Array(analyser.fftSize);
+                    freq = new Uint8Array(analyser.frequencyBinCount);
+                    // Reload the playing episode through the relay, at the same spot
+                    const wasPlaying = !audio.paused;
+                    if (audio.readyState) currentEpisode.position = audio.currentTime;
+                    audio.src = audioSrc(currentEpisode);
+                    if (wasPlaying) audio.play();
+                }
+                sizeViz();
+                wakeViz();
+                requestAnimationFrame(drawViz);
+            } else if (document.fullscreenElement) {
+                document.exitFullscreen();
+            }
+        }
+
+        function drawViz(t) {
+            if (!document.body.classList.contains("viz-open")) return;
+            requestAnimationFrame(drawViz);
+            const w = viz.width, h = viz.height, hue = t / 40;
+            analyser.getByteTimeDomainData(wave);
+            analyser.getByteFrequencyData(freq);
+
+            // Trails: redraw the last frame slightly zoomed and turned, then dim it
+            g.save();
+            g.translate(w / 2, h / 2);
+            g.rotate(0.006 * Math.sin(t / 5000));
+            g.scale(1.02, 1.02);
+            g.drawImage(viz, -w / 2, -h / 2);
+            g.restore();
+            g.fillStyle = "rgba(0, 0, 0, 0.08)";
+            g.fillRect(0, 0, w, h);
+
+            // Scope
+            g.strokeStyle = `hsl(${hue}, 100%, 60%)`;
+            g.lineWidth = Math.max(2, h / 300);
+            g.beginPath();
+            for (let i = 0; i < wave.length; i += 4) {
+                g.lineTo(i / (wave.length - 4) * w, h * 0.42 + (wave[i] - 128) / 128 * h * 0.35);
+            }
+            g.stroke();
+
+            // Spectrum bars, log-spaced up to ~15 kHz, each with a falling peak cap
+            const bw = w / BARS, edge = (i) => Math.floor(4 * 350 ** (i / BARS));
+            for (let i = 0; i < BARS; i++) {
+                let v = 0;
+                for (let b = edge(i); b < Math.max(edge(i) + 1, edge(i + 1)); b++) v = Math.max(v, freq[b]);
+                v = v / 255 * h * 0.3;
+                peaks[i] = Math.max(peaks[i] - h / 300, v);
+                g.fillStyle = `hsl(${hue + 120 + i * 2}, 100%, 50%)`;
+                g.fillRect(i * bw + 1, h - v, bw - 2, v);
+                g.fillStyle = "#fff";
+                g.fillRect(i * bw + 1, h - peaks[i] - 3, bw - 2, 3);
+            }
+        }
+
+        document.getElementById("vizBtn").addEventListener("click", toggleViz);
+        viz.addEventListener("dblclick", () => {
+            if (document.fullscreenElement) document.exitFullscreen();
+            else document.documentElement.requestFullscreen();
+        });
+        window.addEventListener("mousemove", () => { if (document.body.classList.contains("viz-open")) wakeViz(); });
+        window.addEventListener("resize", () => { if (document.body.classList.contains("viz-open")) sizeViz(); });
+        window.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && document.body.classList.contains("viz-open")) toggleViz();
         });
 
         // Add feed

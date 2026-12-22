@@ -71,3 +71,27 @@ assert [f["title"] for f in client.get("/api/feeds").get_json()] == ["c", "b", "
 assert client.put("/api/episodes/1/progress", json={"position": 5}).status_code == 204
 assert [f["title"] for f in client.get("/api/feeds").get_json()] == ["a", "c", "b"]
 print("ok")
+
+# The audio relay passes the browser's Range on and the host's answer back,
+# and refuses a feed-supplied URL that isn't http(s), which urlopen would read off the disk.
+assert client.get("/api/episodes/1/audio").status_code == 404  # audio_url is 'u'
+assert client.get("/api/episodes/99/audio").status_code == 404
+db = podcast.get_db()
+db.execute("UPDATE episodes SET audio_url = 'https://cdn.invalid/a.mp3'")
+db.commit()
+db.close()
+
+
+class Upstream(io.BytesIO):
+    status = 206
+    headers = {"Content-Type": "audio/mpeg", "Content-Range": "bytes 2-4/9", "Set-Cookie": "x"}
+    headers = type("H", (dict,), {"__missing__": lambda self, k: None})(headers)
+
+
+sent = []
+podcast.urlopen = lambda req, timeout: sent.append(req) or Upstream(b"abc")
+r = client.get("/api/episodes/1/audio", headers={"Range": "bytes=2-4"})
+assert (r.status_code, r.data, r.headers["Content-Range"]) == (206, b"abc", "bytes 2-4/9")
+assert "Set-Cookie" not in r.headers
+assert sent[0].full_url == "https://cdn.invalid/a.mp3" and sent[0].get_header("Range") == "bytes=2-4"
+print("ok")
