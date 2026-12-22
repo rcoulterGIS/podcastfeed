@@ -886,6 +886,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
         .player-art { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }
         .player-close { display: none; }
+        .sleep-timer { display: none; }
 
         .player-info { flex: 1; min-width: 0; }
 
@@ -1173,6 +1174,20 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 color: var(--text-secondary);
                 font-size: 15px;
             }
+            /* Opposite Close, out of the column so short phones lose no room */
+            .player.expanded .sleep-timer {
+                display: block;
+                position: absolute;
+                top: env(safe-area-inset-top);
+                right: 8px;
+                min-height: 44px;
+                padding: 0 8px;
+                background: none;
+                border: none;
+                color: var(--text-secondary);
+                font-size: 16px; /* 16px stops iOS zooming */
+                text-align: right;
+            }
             .player.expanded .player-art {
                 width: min(80vw, 42vh);
                 height: min(80vw, 42vh);
@@ -1236,6 +1251,15 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 
     <div class="player" id="player">
         <button class="player-close" id="playerClose">‹ Close</button>
+        <select class="sleep-timer" id="sleepTimer" aria-label="Sleep timer">
+            <option value="">🌙 Sleep timer</option>
+            <option value="off" disabled>Turn off</option>
+            <option value="5">5 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="45">45 minutes</option>
+            <option value="60">60 minutes</option>
+        </select>
         <img class="player-art" id="playerArt" alt="" hidden>
         <div class="player-info" id="playerInfo">
             <div class="player-title" id="playerTitle">-</div>
@@ -1572,6 +1596,40 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 body: { position: audio.currentTime, played: false }
             });
         }
+
+        // Sleep timer (phones). The deadline is checked on timeupdate, which keeps
+        // firing while audio plays on a locked phone; setTimeout does not.
+        const sleepSel = document.getElementById("sleepTimer");
+        let sleepAt = 0;
+
+        function showSleep() {
+            const label = sleepAt ? `🌙 ${Math.ceil((sleepAt - Date.now()) / 60000)} min left` : "🌙 Sleep timer";
+            if (sleepSel.options[0].textContent !== label) sleepSel.options[0].textContent = label;
+            sleepSel.options[1].disabled = !sleepAt;
+        }
+
+        // The select always snaps back to its first option, which shows the time left,
+        // so picking the same length again restarts the timer
+        sleepSel.addEventListener("change", () => {
+            const v = sleepSel.value;
+            sleepSel.value = "";
+            sleepAt = v === "off" ? 0 : Date.now() + v * 60000;
+            showSleep();
+        });
+
+        audio.addEventListener("timeupdate", () => {
+            if (!sleepAt) return;
+            if (Date.now() >= sleepAt) {
+                sleepAt = 0;
+                audio.pause();
+            }
+            showSleep();
+        });
+
+        // A timer that ran out while paused must not stop the next play
+        audio.addEventListener("play", () => {
+            if (sleepAt && Date.now() >= sleepAt) { sleepAt = 0; showSleep(); }
+        });
 
         // Player controls
         playPauseBtn.addEventListener("click", () => {
