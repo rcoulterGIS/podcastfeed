@@ -1240,7 +1240,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             <span>🔊</span>
             <input type="range" id="volumeBar" min="0" max="100" value="100">
         </div>
-        <button class="viz-btn" id="vizBtn" title="Visualizer (Esc to close, double-click for full screen)">🌈</button>
+        <button class="viz-btn" id="vizBtn" title="Visualizer (click it to change the visual, F for full screen, Esc to close)">🌈</button>
     </div>
 
     <canvas id="viz"></canvas>
@@ -1636,55 +1636,122 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             }
         }
 
-        function drawViz(t) {
-            if (!document.body.classList.contains("viz-open")) return;
-            requestAnimationFrame(drawViz);
-            const w = viz.width, h = viz.height, hue = t / 40;
-            analyser.getByteTimeDomainData(wave);
-            analyser.getByteFrequencyData(freq);
+        // Each visual draws one frame from wave (the signal), freq (its spectrum),
+        // and levels/peaks (the spectrum as BARS log-spaced bars up to ~15 kHz, 0 to 1).
+        const levels = new Float32Array(BARS);
+        let visual = Number(localStorage.vizVisual) || 0;
 
-            // Trails: redraw the last frame slightly zoomed and turned, then dim it
+        // Redraw the last frame slightly zoomed and turned, then dim it
+        function trails(w, h, zoom, turn, fade) {
             g.save();
             g.translate(w / 2, h / 2);
-            g.rotate(0.006 * Math.sin(t / 5000));
-            g.scale(1.02, 1.02);
+            g.rotate(turn);
+            g.scale(zoom, zoom);
             g.drawImage(viz, -w / 2, -h / 2);
             g.restore();
-            g.fillStyle = "rgba(0, 0, 0, 0.08)";
+            g.fillStyle = `rgba(0, 0, 0, ${fade})`;
             g.fillRect(0, 0, w, h);
+        }
 
-            // Scope
-            g.strokeStyle = `hsl(${hue}, 100%, 60%)`;
-            g.lineWidth = Math.max(2, h / 300);
-            g.beginPath();
-            for (let i = 0; i < wave.length; i += 4) {
-                g.lineTo(i / (wave.length - 4) * w, h * 0.42 + (wave[i] - 128) / 128 * h * 0.35);
-            }
-            g.stroke();
-
-            // Spectrum bars, log-spaced up to ~15 kHz, each with a falling peak cap
-            const bw = w / BARS, edge = (i) => Math.floor(4 * 350 ** (i / BARS));
+        // Bars along the bottom, each with a falling white peak cap
+        function bars(w, h, height, style) {
+            const bw = w / BARS;
             for (let i = 0; i < BARS; i++) {
-                let v = 0;
-                for (let b = edge(i); b < Math.max(edge(i) + 1, edge(i + 1)); b++) v = Math.max(v, freq[b]);
-                v = v / 255 * h * 0.3;
-                peaks[i] = Math.max(peaks[i] - h / 300, v);
-                g.fillStyle = `hsl(${hue + 120 + i * 2}, 100%, 50%)`;
-                g.fillRect(i * bw + 1, h - v, bw - 2, v);
+                g.fillStyle = style(i);
+                g.fillRect(i * bw + 1, h * (1 - levels[i] * height), bw - 2, h);
                 g.fillStyle = "#fff";
-                g.fillRect(i * bw + 1, h - peaks[i] - 3, bw - 2, 3);
+                g.fillRect(i * bw + 1, h * (1 - peaks[i] * height) - 3, bw - 2, 3);
             }
         }
 
+        const VISUALS = [
+            function barsAndWaves(w, h, hue, t) {
+                trails(w, h, 1.02, 0.006 * Math.sin(t / 5000), 0.08);
+                g.beginPath();
+                for (let i = 0; i < wave.length; i += 4) {
+                    g.lineTo(i / (wave.length - 4) * w, h * 0.42 + (wave[i] - 128) / 128 * h * 0.35);
+                }
+                g.stroke();
+                bars(w, h, 0.3, (i) => `hsl(${hue + 120 + i * 2}, 100%, 50%)`);
+            },
+            function tunnel(w, h) {
+                trails(w, h, 1.05, 0.015, 0.04);
+                const r = Math.min(w, h) * 0.2;
+                g.beginPath();
+                for (let i = 0; i < wave.length; i += 8) {
+                    const a = i / wave.length * 2 * Math.PI, d = r * (1 + (wave[i] - 128) / 128 * 1.5);
+                    g.lineTo(w / 2 + Math.cos(a) * d, h / 2 + Math.sin(a) * d);
+                }
+                g.closePath();
+                g.stroke();
+            },
+            function starburst(w, h, hue, t) {
+                trails(w, h, 1.03, -0.01, 0.12);
+                const r = Math.min(w, h) * 0.1, reach = Math.min(w, h) * 0.4;
+                g.lineWidth *= 2;
+                for (let i = 0; i < BARS * 2; i++) {
+                    const l = levels[i < BARS ? i : BARS * 2 - 1 - i]; // mirrored, so the ring has no seam
+                    const a = i / BARS * Math.PI + t / 3000, x = Math.cos(a), y = Math.sin(a);
+                    g.strokeStyle = `hsl(${hue + l * 120}, 100%, 55%)`;
+                    g.beginPath();
+                    g.moveTo(w / 2 + x * r, h / 2 + y * r);
+                    g.lineTo(w / 2 + x * (r + l * reach), h / 2 + y * (r + l * reach));
+                    g.stroke();
+                }
+            },
+            function spectrogram(w, h) {
+                // Scroll left and paint the newest slice down the right edge: low notes at the bottom
+                const dx = Math.ceil(2 * devicePixelRatio), row = Math.ceil(h / 240);
+                g.drawImage(viz, -dx, 0);
+                for (let y = 0; y < h; y += row) {
+                    const v = freq[Math.floor(4 * 350 ** (1 - y / h))] / 255;
+                    g.fillStyle = `hsl(${260 - v * 260}, 100%, ${v * 60}%)`;
+                    g.fillRect(w - dx, y, dx, row);
+                }
+            },
+            function classicBars(w, h) {
+                g.fillStyle = "#000";
+                g.fillRect(0, 0, w, h);
+                const grad = g.createLinearGradient(0, h, 0, h * 0.15);
+                grad.addColorStop(0, "#0c0");
+                grad.addColorStop(0.6, "#cc0");
+                grad.addColorStop(1, "#c00");
+                bars(w, h, 0.85, () => grad);
+            },
+        ];
+
+        function drawViz(t) {
+            if (!document.body.classList.contains("viz-open")) return;
+            requestAnimationFrame(drawViz);
+            const w = viz.width, h = viz.height, hue = t / 60;
+            analyser.getByteTimeDomainData(wave);
+            analyser.getByteFrequencyData(freq);
+            const edge = (i) => Math.floor(4 * 350 ** (i / BARS));
+            for (let i = 0; i < BARS; i++) {
+                let v = 0;
+                for (let b = edge(i); b < Math.max(edge(i) + 1, edge(i + 1)); b++) v = Math.max(v, freq[b]);
+                levels[i] = v / 255;
+                peaks[i] = Math.max(peaks[i] - 0.01, levels[i]);
+            }
+            g.strokeStyle = `hsl(${hue}, 100%, 60%)`;
+            g.lineWidth = Math.max(2, h / 300);
+            VISUALS[visual % VISUALS.length](w, h, hue, t);
+        }
+
         document.getElementById("vizBtn").addEventListener("click", toggleViz);
-        viz.addEventListener("dblclick", () => {
-            if (document.fullscreenElement) document.exitFullscreen();
-            else document.documentElement.requestFullscreen();
+        viz.addEventListener("click", () => {
+            visual = (visual + 1) % VISUALS.length;
+            localStorage.vizVisual = visual;
         });
         window.addEventListener("mousemove", () => { if (document.body.classList.contains("viz-open")) wakeViz(); });
         window.addEventListener("resize", () => { if (document.body.classList.contains("viz-open")) sizeViz(); });
         window.addEventListener("keydown", (e) => {
-            if (e.key === "Escape" && document.body.classList.contains("viz-open")) toggleViz();
+            if (!document.body.classList.contains("viz-open")) return;
+            if (e.key === "Escape") toggleViz();
+            if (e.key === "f") {
+                if (document.fullscreenElement) document.exitFullscreen();
+                else document.documentElement.requestFullscreen();
+            }
         });
 
         // Add feed
