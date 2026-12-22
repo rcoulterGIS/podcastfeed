@@ -1680,6 +1680,30 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             }
         }
 
+        // The Lexus emblem's shapes, in units of half its width: a ring that is thicker
+        // at the sides, the L (cut off by the oval), and the two slits where the ring
+        // stops short of the L, beside its upright and under its foot.
+        const EMBLEM = { oval: new Path2D(), ring: new Path2D(), l: new Path2D(), gaps: new Path2D() };
+        EMBLEM.oval.ellipse(0, 0, 1, 0.65, 0, 0, 2 * Math.PI);
+        EMBLEM.ring.addPath(EMBLEM.oval);
+        EMBLEM.ring.ellipse(0, 0, 0.84, 0.57, 0, 0, 2 * Math.PI);
+        EMBLEM.l.moveTo(0.186, -0.75);
+        EMBLEM.l.lineTo(0.584, -0.75);
+        EMBLEM.l.lineTo(-0.136, 0.15);
+        EMBLEM.l.lineTo(1.1, 0.15);
+        EMBLEM.l.lineTo(1.1, 0.33);
+        EMBLEM.l.lineTo(0.9, 0.33);
+        EMBLEM.l.quadraticCurveTo(0.2, 0.39, -0.36, 0.34);
+        EMBLEM.l.quadraticCurveTo(-0.47, 0.33, -0.46, 0.15);
+        EMBLEM.l.closePath();
+        EMBLEM.gaps.rect(-2, -2, 4, 4); // everything, minus the slits (even-odd)
+        EMBLEM.gaps.moveTo(0.584, -0.75);
+        EMBLEM.gaps.lineTo(0.654, -0.75);
+        EMBLEM.gaps.lineTo(0.374, -0.4);
+        EMBLEM.gaps.lineTo(0.304, -0.4);
+        EMBLEM.gaps.closePath();
+        EMBLEM.gaps.rect(0.4, 0.355, 0.7, 0.045);
+
         const VISUALS = [
             function barsAndWaves(w, h, hue, t) {
                 trails(w, h, 1.02, 0.006 * Math.sin(t / 5000), 0.08);
@@ -1735,26 +1759,25 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 bars(w, h, 0.85, () => grad);
             },
             function lexus(w, h, hue, t) {
-                // An L in an oval, with echoes that spread further out the louder the sound is
+                // The emblem, with echoes that spread further out the louder the sound is
                 let loud = 0;
                 for (let i = 0; i < BARS / 2; i++) loud += levels[i] / (BARS / 2);
                 g.fillStyle = "#000";
                 g.fillRect(0, 0, w, h);
-                const size = Math.min(w, h) * (0.1 + loud * 0.1), ECHOES = 6;
+                const size = Math.min(w, h) * (0.22 + loud * 0.12), ECHOES = 5;
                 for (let k = ECHOES; k >= 0; k--) {
-                    const age = k && (t / 2000 + k / ECHOES) % 1; // k = 0 is the emblem itself
-                    const scale = size * (1 + age * loud * 12);
+                    const age = k && (t / 2500 + k / ECHOES) % 1; // k = 0 is the emblem itself
+                    const scale = size * (1 + age * loud * 6);
                     g.save();
                     g.translate(w / 2, h / 2);
                     g.scale(scale, scale);
-                    g.lineWidth = k ? 0.05 : 0.1;
-                    g.strokeStyle = `hsla(${hue}, 25%, ${60 + loud * 40}%, ${1 - age})`;
-                    g.beginPath();
-                    g.ellipse(0, 0, 1, 0.68, 0, 0, 2 * Math.PI);
-                    g.moveTo(0.05, -0.64);
-                    g.lineTo(-0.42, 0.3);
-                    g.lineTo(0.88, 0.3);
-                    g.stroke();
+                    g.fillStyle = `hsla(${hue}, 20%, ${65 + loud * 35}%, ${k ? (1 - age) * 0.25 : 1})`;
+                    g.save();
+                    g.clip(EMBLEM.gaps, "evenodd");
+                    g.fill(EMBLEM.ring, "evenodd");
+                    g.restore();
+                    g.clip(EMBLEM.oval);
+                    g.fill(EMBLEM.l);
                     g.restore();
                 }
             },
