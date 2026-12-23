@@ -606,6 +606,30 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             top: 0;
         }
 
+        /* Collapsing (desktop): one button that sits in the sidebar's header, or the page corner when collapsed */
+        .sidebar-toggle {
+            position: fixed;
+            top: 16px;
+            left: 232px;
+            z-index: 10;
+            width: 32px;
+            height: 32px;
+            background: none;
+            border: none;
+            border-radius: 6px;
+            color: var(--text-secondary);
+            font-size: 18px;
+            cursor: pointer;
+        }
+        .sidebar-toggle:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+        @media (min-width: 769px) {
+            body.sidebar-collapsed .sidebar { display: none; }
+            body.sidebar-collapsed .main-content { margin-left: 0; }
+            body.sidebar-collapsed .player { left: 0; }
+            body.sidebar-collapsed .sidebar-toggle { left: 8px; top: 8px; }
+            body.sidebar-collapsed .content-header { padding-left: 48px; }
+        }
+
         .sidebar-header {
             padding: 20px;
             border-bottom: 1px solid var(--border);
@@ -1080,6 +1104,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             body:not(.feed-open) #feedContent { display: none !important; }
 
             .sidebar { width: 100%; height: auto; position: static; border-right: none; }
+            .sidebar-toggle { display: none; }
             .feed-list { overflow: visible; }
             .feed-actions { display: none; } /* removing is done from the podcast's screen, which confirms */
             .main-content { margin-left: 0; min-height: 0; padding-bottom: 0; }
@@ -1212,6 +1237,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
     </style>
 </head>
 <body>
+    <button class="sidebar-toggle" id="sidebarToggle" title="Hide or show the podcast list" aria-label="Hide or show the podcast list">☰</button>
+    <script>document.body.classList.toggle("sidebar-collapsed", localStorage.sidebarCollapsed === "1");</script>
     <aside class="sidebar">
         <div class="sidebar-header">
             <h1>Podcasts</h1>
@@ -1629,6 +1656,10 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         // A timer that ran out while paused must not stop the next play
         audio.addEventListener("play", () => {
             if (sleepAt && Date.now() >= sleepAt) { sleepAt = 0; showSleep(); }
+        });
+
+        document.getElementById("sidebarToggle").addEventListener("click", () => {
+            localStorage.sidebarCollapsed = document.body.classList.toggle("sidebar-collapsed") ? "1" : "";
         });
 
         // Player controls
